@@ -2,6 +2,8 @@
 
 Scripts Python para estudos de inglês.
 
+Para executar ProjectEnglish.py, instale as dependências com `python -m pip install google-generativeai filelock`. Os novos lotes continuam a numeração do CSV existente.
+
 Defina GEMINI_API_KEY para usar a integração com o Gemini. Forneça seus arquivos de entrada nos caminhos indicados por cada script.
 
 ## Por onde começar

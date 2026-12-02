@@ -1,58 +1,69 @@
-import os
-import google.generativeai as genai
 import csv
 import json
-import time
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-# 1. Configuração da API
-# Substitua pela sua chave gratuita do Google AI Studio
-genai.configure(api_key=os.environ["GEMINI_API_KEY"])
-model = genai.GenerativeModel('gemini-2.5-flash')
+from filelock import FileLock
 
-# 2. Configuração do arquivo CSV
-arquivo_csv = "exercicios_ingles.csv"
-cabecalhos = ["ID_Questao", "Nivel_CEFR", "Dificuldade", "Tema", "Enunciado", "Opcoes", "Gabarito", "Explicacao"]
 
-# Cria o arquivo e escreve o cabeçalho (executa apenas uma vez)
-with open(arquivo_csv, mode='w', newline='', encoding='utf-8') as f:
-    # Usando ponto e vírgula para abrir perfeitamente no Excel no Windows
-    writer = csv.writer(f, delimiter=';')
-    writer.writerow(cabecalhos)
+CAMPOS = ["Nivel_CEFR", "Dificuldade", "Tema", "Enunciado", "Opcoes", "Gabarito", "Explicacao"]
+CABECALHO = ["ID_Questao", *CAMPOS]
 
-# 3. Estruturação do Loop Inicial (Exemplo com 1 lote pequeno)
-id_atual = 1
-niveis = ['A1']
-dificuldades = ['Fácil']
 
-for nivel in niveis:
-    for dificuldade in dificuldades:
-        # 4. Montagem do Prompt pedindo formato estruturado
-        prompt = f"""
-        Gere 5 questões de inglês para o nível {nivel}, dificuldade {dificuldade}, sobre o tema 'Verb to be'.
-        Retorne APENAS um array JSON válido, sem formatação markdown. 
-        Cada objeto deve ter exatamente as chaves: "Nivel_CEFR", "Dificuldade", "Tema", "Enunciado", "Opcoes", "Gabarito", "Explicacao".
-        """
+def salvar_lote(caminho, questoes):
+    if not isinstance(questoes, list) or not questoes:
+        raise ValueError("O lote precisa conter uma lista de questões.")
+    linhas = []
+    for questao in questoes:
+        if not isinstance(questao, dict) or any(campo not in questao for campo in CAMPOS):
+            raise ValueError("Questão com campos ausentes.")
+        linhas.append([questao[campo] for campo in CAMPOS])
 
+    caminho = Path(caminho)
+    with FileLock(str(caminho) + ".lock"):
+        temporario = None
         try:
-            # Faz a requisição para a IA
-            print(f"Gerando lote {nivel} - {dificuldade}...")
-            resposta = model.generate_content(prompt)
-            
-            # Limpa o texto e converte para dicionário Python
-            texto_limpo = resposta.text.strip().removeprefix('```json').removesuffix('```')
-            questoes = json.loads(texto_limpo)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", newline="",
+                                    dir=caminho.parent, delete=False) as destino:
+                temporario = Path(destino.name)
+                writer = csv.writer(destino, delimiter=";")
+                writer.writerow(CABECALHO)
+                ultimo_id = 0
+                if caminho.exists() and caminho.stat().st_size:
+                    with caminho.open(encoding="utf-8-sig", newline="") as origem:
+                        leitor = csv.reader(origem, delimiter=";")
+                        if next(leitor, None) != CABECALHO:
+                            raise ValueError("Cabeçalho incompatível no CSV existente.")
+                        for linha in leitor:
+                            if not linha:
+                                continue
+                            if len(linha) != len(CABECALHO):
+                                raise ValueError(f"Registro inválido na linha {leitor.line_num}.")
+                            ultimo_id = max(ultimo_id, int(linha[0]))
+                            writer.writerow(linha)
+                for novo_id, linha in enumerate(linhas, start=ultimo_id + 1):
+                    writer.writerow([novo_id, *linha])
+            os.replace(temporario, caminho)
+        finally:
+            if temporario is not None:
+                temporario.unlink(missing_ok=True)
 
-            # 5. Gravação segura no arquivo CSV
-            with open(arquivo_csv, mode='a', newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=';')
-                for q in questoes:
-                    writer.writerow([id_atual, q['Nivel_CEFR'], q['Dificuldade'], q['Tema'], q['Enunciado'], q['Opcoes'], q['Gabarito'], q['Explicacao']])
-                    id_atual += 1
 
-            print(f"Lote salvo com sucesso!")
-            
-            # 6. Controle de requisições
-            time.sleep(3) 
+def main():
+    import google.generativeai as genai
 
-        except Exception as e:
-            print(f"Ocorreu um erro: {e}")
+    genai.configure(api_key=os.environ["GEMINI_API_KEY"])
+    model = genai.GenerativeModel("gemini-2.5-flash")
+    nivel, dificuldade = "A1", "Fácil"
+    prompt = f"""Gere 5 questões de inglês para o nível {nivel}, dificuldade {dificuldade}, sobre o tema 'Verb to be'.
+        Retorne APENAS um array JSON válido, sem formatação markdown. 
+        Cada objeto deve ter exatamente as chaves: "Nivel_CEFR", "Dificuldade", "Tema", "Enunciado", "Opcoes", "Gabarito", "Explicacao"."""
+    resposta = model.generate_content(prompt)
+    texto = resposta.text.strip().removeprefix("```json").removesuffix("```")
+    salvar_lote("exercicios_ingles.csv", json.loads(texto))
+    print("Lote salvo com sucesso!")
+
+
+if __name__ == "__main__":
+    main()
